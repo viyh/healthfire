@@ -47,6 +47,10 @@ fun SyncScreen(state: MainUiState, viewModel: MainViewModel, contentPadding: Pad
         contract = PermissionController.createRequestPermissionResultContract(),
     ) { viewModel.refresh() }
     var confirmStartOver by remember { mutableStateOf(false) }
+    val requestNotifications = rememberNotificationPermissionRequest(
+        asked = state.notificationsAsked,
+        onAsked = viewModel::markNotificationsAsked,
+    )
 
     ScreenColumn(contentPadding) {
         state.message?.let { MessageCard(it, onDismiss = viewModel::dismissMessage) }
@@ -81,7 +85,10 @@ fun SyncScreen(state: MainUiState, viewModel: MainViewModel, contentPadding: Pad
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Button(
-                        onClick = viewModel::syncNow,
+                        onClick = {
+                            requestNotifications()
+                            viewModel.syncNow()
+                        },
                         enabled = !state.busy,
                         shape = ButtonShape,
                         modifier = Modifier.weight(1f),

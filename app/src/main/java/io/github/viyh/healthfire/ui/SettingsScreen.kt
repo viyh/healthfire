@@ -85,6 +85,10 @@ private fun PermissionsSection(state: MainUiState, viewModel: MainViewModel) {
 
 @Composable
 private fun SyncSettingsSection(state: MainUiState, viewModel: MainViewModel) {
+    val requestNotifications = rememberNotificationPermissionRequest(
+        asked = state.notificationsAsked,
+        onAsked = viewModel::markNotificationsAsked,
+    )
     SectionCard {
         SectionHeader("Automatic sync")
         Row(
@@ -95,7 +99,10 @@ private fun SyncSettingsSection(state: MainUiState, viewModel: MainViewModel) {
             Text("Sync in the background", style = MaterialTheme.typography.bodyLarge)
             Switch(
                 checked = state.autoSyncEnabled,
-                onCheckedChange = viewModel::setAutoSync,
+                onCheckedChange = { enabled ->
+                    if (enabled) requestNotifications()
+                    viewModel.setAutoSync(enabled)
+                },
                 colors = warmSwitchColors(),
             )
         }

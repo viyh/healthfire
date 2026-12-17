@@ -48,6 +48,7 @@ data class MainUiState(
     val autoSyncEnabled: Boolean = false,
     val syncIntervalHours: Int = SyncSettingsStore.DEFAULT_INTERVAL_HOURS,
     val syncOnMetered: Boolean = false,
+    val notificationsAsked: Boolean = false,
 ) {
     val healthConnectReady: Boolean get() = availability == HcAvailability.AVAILABLE
 
@@ -85,6 +86,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         observeAutoSync()
         observeSyncInterval()
         observeSyncOnMetered()
+        observeNotificationsAsked()
     }
 
     /** Mirrors the sync engine's live progress into the UI state. */
@@ -154,6 +156,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(syncOnMetered = enabled) }
             }
         }
+    }
+
+    /** Mirrors whether the app has asked for notification permission. */
+    private fun observeNotificationsAsked() {
+        viewModelScope.launch {
+            container.syncSettingsStore.notificationsAsked.collect { asked ->
+                _uiState.update { it.copy(notificationsAsked = asked) }
+            }
+        }
+    }
+
+    /** Records that the app has asked for notification permission. */
+    fun markNotificationsAsked() {
+        _uiState.update { it.copy(notificationsAsked = true) }
+        viewModelScope.launch { container.syncSettingsStore.setNotificationsAsked() }
     }
 
     /** Re-derives the whole UI state. Safe to call on every resume. */

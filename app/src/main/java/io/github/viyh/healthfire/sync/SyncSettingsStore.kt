@@ -12,6 +12,7 @@ private val Context.settingsDataStore by preferencesDataStore(name = "sync_setti
 private val AUTO_SYNC = booleanPreferencesKey("auto_sync")
 private val SYNC_INTERVAL = intPreferencesKey("sync_interval_hours")
 private val SYNC_ON_METERED = booleanPreferencesKey("sync_on_metered")
+private val NOTIFICATIONS_ASKED = booleanPreferencesKey("notifications_asked")
 
 /** Persists the user's sync preferences in app-private storage. */
 class SyncSettingsStore(private val context: Context) {
@@ -28,6 +29,10 @@ class SyncSettingsStore(private val context: Context) {
     val syncOnMetered: Flow<Boolean> =
         context.settingsDataStore.data.map { it[SYNC_ON_METERED] ?: false }
 
+    /** Whether the app has asked once for permission to post notifications. */
+    val notificationsAsked: Flow<Boolean> =
+        context.settingsDataStore.data.map { it[NOTIFICATIONS_ASKED] ?: false }
+
     suspend fun setAutoSyncEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[AUTO_SYNC] = enabled }
     }
@@ -38,6 +43,10 @@ class SyncSettingsStore(private val context: Context) {
 
     suspend fun setSyncOnMetered(enabled: Boolean) {
         context.settingsDataStore.edit { it[SYNC_ON_METERED] = enabled }
+    }
+
+    suspend fun setNotificationsAsked() {
+        context.settingsDataStore.edit { it[NOTIFICATIONS_ASKED] = true }
     }
 
     companion object {
