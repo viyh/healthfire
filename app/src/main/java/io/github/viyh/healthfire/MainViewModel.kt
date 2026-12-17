@@ -283,8 +283,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             container.syncSettingsStore.setSyncIntervalHours(hours)
             if (_uiState.value.autoSyncEnabled) {
-                SyncScheduler.disablePeriodicSync(app)
-                SyncScheduler.enablePeriodicSync(app, hours.toLong(), _uiState.value.syncOnMetered)
+                SyncScheduler.updatePeriodicSync(app, hours.toLong(), _uiState.value.syncOnMetered)
             }
         }
     }
@@ -294,8 +293,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             container.syncSettingsStore.setSyncOnMetered(enabled)
             if (_uiState.value.autoSyncEnabled) {
-                SyncScheduler.disablePeriodicSync(app)
-                SyncScheduler.enablePeriodicSync(
+                SyncScheduler.updatePeriodicSync(
                     app, _uiState.value.syncIntervalHours.toLong(), enabled,
                 )
             }

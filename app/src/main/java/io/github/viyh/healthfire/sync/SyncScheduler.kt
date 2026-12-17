@@ -32,8 +32,8 @@ enum class SyncWork {
  * Schedules Health Connect sync work: an on-demand "sync now" and an optional
  * recurring background sync. Nothing is scheduled automatically - the recurring
  * sync runs only after the user turns it on; see [SyncSettingsStore]. Its
- * interval and network policy are user-configurable, so changing either
- * cancels and re-enables.
+ * interval and network policy are user-configurable; a change applies from
+ * the next run.
  */
 object SyncScheduler {
 
@@ -48,10 +48,24 @@ object SyncScheduler {
     /**
      * Enables the recurring background sync every [intervalHours] hours; the
      * first run is one interval away. With [allowMetered] off the sync waits
-     * for unmetered Wi-Fi. Keeps any schedule already in place, so to apply a
-     * changed setting the caller disables first (see the view model).
+     * for unmetered Wi-Fi. Keeps any schedule already in place.
      */
-    fun enablePeriodicSync(context: Context, intervalHours: Long, allowMetered: Boolean) {
+    fun enablePeriodicSync(context: Context, intervalHours: Long, allowMetered: Boolean) =
+        enqueuePeriodic(context, intervalHours, allowMetered, ExistingPeriodicWorkPolicy.KEEP)
+
+    /**
+     * Applies a changed interval or network setting to the recurring sync. A
+     * sync that is running keeps going; the change applies from the next run.
+     */
+    fun updatePeriodicSync(context: Context, intervalHours: Long, allowMetered: Boolean) =
+        enqueuePeriodic(context, intervalHours, allowMetered, ExistingPeriodicWorkPolicy.UPDATE)
+
+    private fun enqueuePeriodic(
+        context: Context,
+        intervalHours: Long,
+        allowMetered: Boolean,
+        policy: ExistingPeriodicWorkPolicy,
+    ) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(
                 if (allowMetered) NetworkType.CONNECTED else NetworkType.UNMETERED,
@@ -64,7 +78,7 @@ object SyncScheduler {
             .build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             PERIODIC_WORK,
-            ExistingPeriodicWorkPolicy.KEEP,
+            policy,
             request,
         )
     }
