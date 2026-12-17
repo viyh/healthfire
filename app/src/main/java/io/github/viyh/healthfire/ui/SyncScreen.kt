@@ -34,7 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.health.connect.client.PermissionController
 import io.github.viyh.healthfire.MainUiState
 import io.github.viyh.healthfire.MainViewModel
+import io.github.viyh.healthfire.sync.SyncFailure
 import io.github.viyh.healthfire.sync.SyncProgress
+import io.github.viyh.healthfire.sync.SyncWork
 import io.github.viyh.healthfire.sync.TypeMetrics
 import kotlinx.coroutines.delay
 
@@ -62,9 +64,17 @@ fun SyncScreen(state: MainUiState, viewModel: MainViewModel, contentPadding: Pad
                 value = if (state.backfillComplete) "Complete" else "Pending",
             )
             InlineStat("Automatic sync", autoSyncStatus(state))
+            state.lastFailure?.let { FailureNotice(it) }
             val progress = state.syncProgress
             if (progress is SyncProgress.Running) {
                 SyncProgressView(progress = progress, onStop = viewModel::stopSync)
+            } else if (state.syncWork == SyncWork.RUNNING) {
+                SyncProgressView(
+                    progress = SyncProgress.Running(backfill = false),
+                    onStop = viewModel::stopSync,
+                )
+            } else if (state.syncWork != SyncWork.IDLE) {
+                SyncQueuedView(work = state.syncWork, onStop = viewModel::stopSync)
             } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -172,6 +182,39 @@ private fun PermissionsNotice(onReview: () -> Unit) {
             ) {
                 Text("Review permissions")
             }
+        }
+    }
+}
+
+/** The reason the last sync failed, and whether it will be retried. */
+@Composable
+private fun FailureNotice(failure: SyncFailure) {
+    val retry = if (failure.willRetry) " It will retry automatically." else ""
+    Text(
+        text = "Last attempt failed ${formatRelativeTime(failure.at)}: ${failure.reason}$retry",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.error,
+    )
+}
+
+/** A manual sync queued behind a network wait or a retry backoff. */
+@Composable
+private fun SyncQueuedView(work: SyncWork, onStop: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = if (work == SyncWork.RETRYING) {
+                "Waiting to retry"
+            } else {
+                "Waiting for a network connection"
+            },
+            style = MaterialTheme.typography.titleMedium,
+        )
+        OutlinedButton(
+            onClick = onStop,
+            shape = ButtonShape,
+            colors = warmOutlinedColors(),
+        ) {
+            Text("Cancel")
         }
     }
 }

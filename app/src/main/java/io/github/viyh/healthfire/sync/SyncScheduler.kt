@@ -7,8 +7,26 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import java.util.concurrent.TimeUnit
+
+/** What the sync work is doing, as far as the UI needs to know. */
+enum class SyncWork {
+    /** Nothing is running or queued to run now. */
+    IDLE,
+
+    /** A manual sync is queued, waiting for a network. */
+    WAITING,
+
+    /** A manual sync failed and is queued to try again. */
+    RETRYING,
+
+    /** A sync is running. */
+    RUNNING,
+}
 
 /**
  * Schedules Health Connect sync work: an on-demand "sync now" and an optional
@@ -66,6 +84,23 @@ object SyncScheduler {
             ExistingWorkPolicy.KEEP,
             request,
         )
+    }
+
+    /** The combined state of the manual and recurring sync work. */
+    fun workState(context: Context): Flow<SyncWork> {
+        val workManager = WorkManager.getInstance(context)
+        return combine(
+            workManager.getWorkInfosForUniqueWorkFlow(MANUAL_WORK),
+            workManager.getWorkInfosForUniqueWorkFlow(PERIODIC_WORK),
+        ) { manual, periodic ->
+            val queued = manual.firstOrNull { it.state == WorkInfo.State.ENQUEUED }
+            when {
+                (manual + periodic).any { it.state == WorkInfo.State.RUNNING } -> SyncWork.RUNNING
+                queued == null -> SyncWork.IDLE
+                queued.runAttemptCount > 0 -> SyncWork.RETRYING
+                else -> SyncWork.WAITING
+            }
+        }
     }
 
     /** Stops the in-progress manual sync. A backfill resumes from its checkpoint. */

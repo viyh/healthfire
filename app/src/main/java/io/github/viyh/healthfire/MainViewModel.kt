@@ -12,9 +12,11 @@ import io.github.viyh.healthfire.firebase.FirebaseRuntime
 import io.github.viyh.healthfire.hc.HcAvailability
 import io.github.viyh.healthfire.hc.RecordTypes
 import io.github.viyh.healthfire.sync.MetricsLog
+import io.github.viyh.healthfire.sync.SyncFailure
 import io.github.viyh.healthfire.sync.SyncProgress
 import io.github.viyh.healthfire.sync.SyncScheduler
 import io.github.viyh.healthfire.sync.SyncSettingsStore
+import io.github.viyh.healthfire.sync.SyncWork
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,11 +43,17 @@ data class MainUiState(
     val backfillComplete: Boolean = false,
     val metrics: MetricsLog = MetricsLog(),
     val syncProgress: SyncProgress = SyncProgress.Idle,
+    val syncWork: SyncWork = SyncWork.IDLE,
+    val lastFailure: SyncFailure? = null,
     val autoSyncEnabled: Boolean = false,
     val syncIntervalHours: Int = SyncSettingsStore.DEFAULT_INTERVAL_HOURS,
     val syncOnMetered: Boolean = false,
 ) {
     val healthConnectReady: Boolean get() = availability == HcAvailability.AVAILABLE
+
+    /** True while a sync runs or a manual sync waits to run. */
+    val syncActive: Boolean
+        get() = syncProgress is SyncProgress.Running || syncWork != SyncWork.IDLE
     val permissionsGranted: Boolean get() = grantedTypeCount > 0
     val setupComplete: Boolean
         get() = healthConnectReady && configImported && signedIn && permissionsGranted
@@ -73,6 +81,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         refresh()
         observeSyncProgress()
+        observeSyncWork()
         observeAutoSync()
         observeSyncInterval()
         observeSyncOnMetered()
@@ -92,6 +101,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val done = (progress as? SyncProgress.Running)?.recordTypesDone ?: 0
                 if (done > typesDone) refreshMetrics()
                 typesDone = done
+                wasRunning = running
+            }
+        }
+    }
+
+    /** Mirrors the WorkManager state of the sync work into the UI state. */
+    private fun observeSyncWork() {
+        viewModelScope.launch {
+            var wasRunning = false
+            SyncScheduler.workState(app).collect { work ->
+                _uiState.update { it.copy(syncWork = work) }
+                val running = work == SyncWork.RUNNING
+                // When the work finishes, pull its outcome: sync state, metrics, and failure.
+                if (wasRunning && !running) refresh()
                 wasRunning = running
             }
         }
@@ -153,6 +176,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 emptySet()
             }
             val syncState = runCatching { container.syncStateStore.load() }.getOrNull()
+            val lastFailure = runCatching { container.syncStateStore.loadFailure() }.getOrNull()
             val metrics = runCatching { container.syncMetricsStore.load() }
                 .getOrDefault(MetricsLog())
 
@@ -172,6 +196,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         HealthPermission.PERMISSION_READ_HEALTH_DATA_IN_BACKGROUND in granted,
                     lastSyncAt = syncState?.lastSyncAt,
                     backfillComplete = syncState?.backfillComplete ?: false,
+                    lastFailure = lastFailure,
                     metrics = metrics,
                 )
             }
@@ -220,19 +245,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Queues an immediate sync through WorkManager. */
     fun syncNow() {
-        if (_uiState.value.syncProgress is SyncProgress.Running) return
+        if (_uiState.value.syncActive) return
+        _uiState.update { it.copy(message = null) }
         SyncScheduler.syncNow(app)
-        // Optimistic running state so the UI reacts on tap; the worker's real
-        // progress replaces it once the sync starts a moment later.
-        _uiState.update {
-            it.copy(syncProgress = SyncProgress.Running(backfill = false), message = null)
-        }
     }
 
     /** Stops the sync in progress. A backfill resumes from its checkpoint. */
     fun stopSync() {
         SyncScheduler.stopSync(app)
-        _uiState.update { it.copy(syncProgress = SyncProgress.Idle) }
+        val failure = _uiState.value.lastFailure
+        if (failure == null || !failure.willRetry) return
+        viewModelScope.launch {
+            runCatching { container.syncStateStore.saveFailure(failure.copy(willRetry = false)) }
+                .onFailure { Log.w(TAG, "Could not update the last sync failure", it) }
+            refresh()
+        }
     }
 
     /** Turns the recurring background sync on or off. */
@@ -276,7 +303,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Clears the sync checkpoint so the next sync re-exports the full history. */
     fun startOver() {
-        if (_uiState.value.syncProgress is SyncProgress.Running) return
+        if (_uiState.value.syncActive) return
         viewModelScope.launch {
             container.syncStateStore.clear()
             refresh()

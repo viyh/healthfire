@@ -28,8 +28,20 @@ data class SyncState(
     val backfillDoneTypes: List<String> = emptyList(),
 )
 
+/**
+ * The most recent failed sync: its [reason], when it happened ([at], RFC 3339),
+ * and whether WorkManager will retry it.
+ */
+@Serializable
+data class SyncFailure(
+    val reason: String,
+    val at: String,
+    val willRetry: Boolean,
+)
+
 private val Context.syncDataStore by preferencesDataStore(name = "sync_state")
 private val SYNC_STATE = stringPreferencesKey("sync_state")
+private val LAST_FAILURE = stringPreferencesKey("last_failure")
 
 /** Persists [SyncState] in app-private storage. */
 class SyncStateStore(private val context: Context) {
@@ -44,8 +56,28 @@ class SyncStateStore(private val context: Context) {
         context.syncDataStore.edit { it[SYNC_STATE] = Json.encodeToString(state) }
     }
 
+    /** The last failed sync, or null if the latest sync succeeded. */
+    suspend fun loadFailure(): SyncFailure? {
+        val stored = context.syncDataStore.data.first()[LAST_FAILURE] ?: return null
+        return runCatching { Json.decodeFromString<SyncFailure>(stored) }.getOrNull()
+    }
+
+    /** Records [failure] as the last failed sync, or clears it when null. */
+    suspend fun saveFailure(failure: SyncFailure?) {
+        context.syncDataStore.edit { prefs ->
+            if (failure == null) {
+                prefs.remove(LAST_FAILURE)
+            } else {
+                prefs[LAST_FAILURE] = Json.encodeToString(failure)
+            }
+        }
+    }
+
     /** Clears all sync state so the next sync is a fresh full backfill. */
     suspend fun clear() {
-        context.syncDataStore.edit { it.remove(SYNC_STATE) }
+        context.syncDataStore.edit {
+            it.remove(SYNC_STATE)
+            it.remove(LAST_FAILURE)
+        }
     }
 }

@@ -10,6 +10,7 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 
 /**
@@ -60,13 +61,13 @@ class AuthManager(private val configStore: FirebaseConfigStore) {
         val firebaseCredential = GoogleAuthProvider.getCredential(idToken, null)
         val result = auth.signInWithCredential(firebaseCredential).await()
         result.user?.uid ?: error("Firebase sign-in returned no user.")
-    }
+    }.onFailure { if (it is CancellationException) throw it }
 
     /** Signs out of Firebase and clears the Credential Manager state. */
     suspend fun signOut(context: Context) {
         auth.signOut()
         runCatching {
             CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 }

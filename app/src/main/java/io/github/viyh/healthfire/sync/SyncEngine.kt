@@ -2,6 +2,7 @@ package io.github.viyh.healthfire.sync
 
 import android.util.Log
 import androidx.health.connect.client.records.Record
+import com.google.firebase.storage.StorageException
 import io.github.viyh.healthfire.envelope.EnvelopeMapper
 import io.github.viyh.healthfire.envelope.JsonlFile
 import io.github.viyh.healthfire.envelope.JsonlWriter
@@ -25,8 +26,8 @@ sealed interface SyncResult {
 
     /**
      * A sync did not complete. [retryable] is true for transient faults (a
-     * network or Health Connect read error), and false for configuration
-     * faults (not signed in, no permissions) that re-running cannot fix.
+     * network or Health Connect read error), and false for faults that re-running
+     * cannot fix (not signed in, no permissions, or Storage access denied).
      */
     data class Failure(val reason: String, val retryable: Boolean) : SyncResult
 }
@@ -73,7 +74,20 @@ class SyncEngine(
     val progress: StateFlow<SyncProgress> = _progress.asStateFlow()
 
     /** Runs one sync and returns its outcome. Never throws, except on cancellation. */
-    suspend fun sync(): SyncResult {
+    suspend fun sync(): SyncResult =
+        try {
+            runSync()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "sync: failed", e)
+            SyncResult.Failure(e.message ?: "Sync failed.", retryable = isTransient(e))
+        } finally {
+            _progress.value = SyncProgress.Idle
+        }
+
+    /** Checks the preconditions, then backfills or exports the latest changes. */
+    private suspend fun runSync(): SyncResult {
         if (gateway.availability() != HcAvailability.AVAILABLE) {
             return SyncResult.Failure("Health Connect is not available.", retryable = false)
         }
@@ -91,30 +105,15 @@ class SyncEngine(
             backfill = state.changesToken == null,
             recordTypesTotal = if (state.changesToken == null) grantedTypes.size else 0,
         )
-        return try {
-            runCatching {
-                val token = state.changesToken
-                if (token == null) {
-                    backfill(state, grantedTypes, personUid, exportedAt)
-                } else {
-                    incremental(token, grantedTypes, personUid, exportedAt)
-                }
-            }.fold(
-                onSuccess = { byType ->
-                    val records = byType.values.sumOf { it.records }
-                    Log.i(TAG, "sync: complete, $records datapoints exported")
-                    SyncResult.Success(records)
-                },
-                onFailure = { error ->
-                    // A Stop request cancels the coroutine; let that unwind.
-                    if (error is CancellationException) throw error
-                    Log.e(TAG, "sync: failed", error)
-                    SyncResult.Failure(error.message ?: "Sync failed.", retryable = true)
-                },
-            )
-        } finally {
-            _progress.value = SyncProgress.Idle
+        val token = state.changesToken
+        val byType = if (token == null) {
+            backfill(state, grantedTypes, personUid, exportedAt)
+        } else {
+            incremental(token, grantedTypes, personUid, exportedAt)
         }
+        val records = byType.values.sumOf { it.records }
+        Log.i(TAG, "sync: complete, $records datapoints exported")
+        return SyncResult.Success(records)
     }
 
     /**
@@ -154,13 +153,11 @@ class SyncEngine(
                         "${typeMetrics.files} files)",
                 )
                 if (typeMetrics.records > 0) {
-                    runCatching {
-                        metricsStore.record(
-                            mapOf(typeName to typeMetrics),
-                            mapOf(typeName to coverageOf(dates[typeName])),
-                            exportedAt,
-                        )
-                    }
+                    recordMetrics(
+                        mapOf(typeName to typeMetrics),
+                        mapOf(typeName to coverageOf(dates[typeName])),
+                        exportedAt,
+                    )
                 }
                 totals[typeName] = typeMetrics
                 doneTypes.add(typeName)
@@ -224,9 +221,7 @@ class SyncEngine(
             exportRecord(record, writer, personUid, exportedAt, totals, dates)
         }
         writer.flush().forEach { uploadFile(it, personUid, exportedAt, totals) }
-        runCatching {
-            metricsStore.record(totals, dates.mapValues { coverageOf(it.value) }, exportedAt)
-        }
+        recordMetrics(totals, dates.mapValues { coverageOf(it.value) }, exportedAt)
         stateStore.save(
             SyncState(
                 changesToken = changes.nextToken,
@@ -285,6 +280,28 @@ class SyncEngine(
         return if (current == null || date > current) date else current
     }
 
+    /** Saves one run's metrics; a failure here does not fail the sync. */
+    private suspend fun recordMetrics(
+        uploads: Map<String, TypeMetrics>,
+        coverage: Map<String, TypeCoverage>,
+        at: Instant,
+    ) {
+        try {
+            metricsStore.record(uploads, coverage, at)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "sync: could not save metrics", e)
+        }
+    }
+
+    /** Whether [error] may clear up on its own, so the sync is worth retrying. */
+    private fun isTransient(error: Exception): Boolean = when (error) {
+        is SecurityException -> false
+        is StorageException -> error.errorCode !in PERMANENT_STORAGE_ERRORS
+        else -> true
+    }
+
     /** Builds a [TypeCoverage] from the set of distinct "yyyy-MM-dd" days seen. */
     private fun coverageOf(days: Set<String>?): TypeCoverage {
         if (days.isNullOrEmpty()) return TypeCoverage()
@@ -299,5 +316,13 @@ class SyncEngine(
 
         /** Backfill horizon - earlier than typical consumer health-tracker data. */
         val BACKFILL_START: Instant = Instant.parse("2015-01-01T00:00:00Z")
+
+        /** Storage errors that retrying cannot fix: auth, permissions, or a missing bucket. */
+        val PERMANENT_STORAGE_ERRORS = setOf(
+            StorageException.ERROR_NOT_AUTHENTICATED,
+            StorageException.ERROR_NOT_AUTHORIZED,
+            StorageException.ERROR_BUCKET_NOT_FOUND,
+            StorageException.ERROR_PROJECT_NOT_FOUND,
+        )
     }
 }
