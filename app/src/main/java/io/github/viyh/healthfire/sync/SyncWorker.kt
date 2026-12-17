@@ -54,6 +54,7 @@ class SyncWorker(
                 )
                 if (retry) Result.retry() else Result.failure()
             }
+            SyncResult.Skipped, SyncResult.Stopped -> Result.success()
         }
     }
 

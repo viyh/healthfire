@@ -252,7 +252,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Stops the sync in progress. A backfill resumes from its checkpoint. */
     fun stopSync() {
-        SyncScheduler.stopSync(app)
+        container.syncEngine.stop()
+        SyncScheduler.cancelManualSync(app)
         val failure = _uiState.value.lastFailure
         if (failure == null || !failure.willRetry) return
         viewModelScope.launch {

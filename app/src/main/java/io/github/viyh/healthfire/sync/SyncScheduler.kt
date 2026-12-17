@@ -103,8 +103,8 @@ object SyncScheduler {
         }
     }
 
-    /** Stops the in-progress manual sync. A backfill resumes from its checkpoint. */
-    fun stopSync(context: Context) {
+    /** Cancels a queued or running manual sync. */
+    fun cancelManualSync(context: Context) {
         WorkManager.getInstance(context).cancelUniqueWork(MANUAL_WORK)
     }
 }

@@ -12,10 +12,15 @@ import io.github.viyh.healthfire.hc.HcAvailability
 import io.github.viyh.healthfire.hc.HealthConnectGateway
 import io.github.viyh.healthfire.hc.RecordTypes
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import kotlin.reflect.KClass
@@ -30,6 +35,12 @@ sealed interface SyncResult {
      * cannot fix (not signed in, no permissions, or Storage access denied).
      */
     data class Failure(val reason: String, val retryable: Boolean) : SyncResult
+
+    /** Another sync was already running, so this one did nothing. */
+    data object Skipped : SyncResult
+
+    /** The user stopped the sync before it finished. */
+    data object Stopped : SyncResult
 }
 
 /** Live progress of the running sync, for the UI to observe. */
@@ -73,8 +84,46 @@ class SyncEngine(
     /** Live progress of the current sync, or [SyncProgress.Idle] when none runs. */
     val progress: StateFlow<SyncProgress> = _progress.asStateFlow()
 
-    /** Runs one sync and returns its outcome. Never throws, except on cancellation. */
-    suspend fun sync(): SyncResult =
+    private val lock = Mutex()
+
+    @Volatile
+    private var current: Job? = null
+
+    /**
+     * Runs one sync and returns its outcome; returns [SyncResult.Skipped] if
+     * another sync is already running. Never throws, except on cancellation.
+     */
+    suspend fun sync(): SyncResult {
+        if (!lock.tryLock()) {
+            Log.i(TAG, "sync: skipped, another sync is running")
+            return SyncResult.Skipped
+        }
+        try {
+            return coroutineScope {
+                val run = async { syncCatching() }
+                current = run
+                try {
+                    run.await()
+                } catch (e: CancellationException) {
+                    // stop() cancels only the sync job; a cancelled caller rethrows.
+                    if (!isActive) throw e
+                    Log.i(TAG, "sync: stopped")
+                    SyncResult.Stopped
+                }
+            }
+        } finally {
+            current = null
+            _progress.value = SyncProgress.Idle
+            lock.unlock()
+        }
+    }
+
+    /** Stops the running sync, if any. A backfill resumes from its checkpoint. */
+    fun stop() {
+        current?.cancel()
+    }
+
+    private suspend fun syncCatching(): SyncResult =
         try {
             runSync()
         } catch (e: CancellationException) {
@@ -82,8 +131,6 @@ class SyncEngine(
         } catch (e: Exception) {
             Log.e(TAG, "sync: failed", e)
             SyncResult.Failure(e.message ?: "Sync failed.", retryable = isTransient(e))
-        } finally {
-            _progress.value = SyncProgress.Idle
         }
 
     /** Checks the preconditions, then backfills or exports the latest changes. */
