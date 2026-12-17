@@ -1,14 +1,35 @@
 #!/usr/bin/env bash
 # healthfire - dev workflow wrapper.
 #
-# The build runs in Docker, so no JDK or Android SDK is needed on the host.
-# Device commands use the host's adb: a Docker Desktop container cannot reach
-# a LAN-attached phone, but the host can (and does mDNS discovery natively).
+# The build runs in Docker, in the android-build image, so no JDK or Android
+# SDK is needed on the host. Device commands use the host's adb: a container
+# cannot reach a LAN-attached phone, but the host can (and does mDNS discovery
+# natively).
 set -euo pipefail
+cd "$(dirname "$0")"
 
 APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
 RELEASE_APK_PATH="app/build/outputs/apk/release/app-release.apk"
 PKG="io.github.viyh.healthfire"
+APP="healthfire"
+KEYSTORE="${ANDROID_KEYSTORE:-$HOME/.android-signing/$APP.p12}"
+
+# Runs the Gradle wrapper in the android-build image. When the app's keystore
+# exists, builds are signed with it. Its password comes from
+# ANDROID_KEYSTORE_PASSWORD or, on macOS, the login Keychain (service
+# android-signing, account healthfire), and reaches the container on stdin.
+gradlew() {
+  local run=(docker run --rm -i --pull never -v "$PWD:/workspace" -v android-gradle:/root/.gradle)
+  local password=""
+  if [ -f "$KEYSTORE" ]; then
+    password="${ANDROID_KEYSTORE_PASSWORD:-$(security find-generic-password -s android-signing -a "$APP" -w)}"
+    run+=(-v "$KEYSTORE:/run/keystore.p12:ro" -e ANDROID_KEYSTORE_PATH=/run/keystore.p12 -e ANDROID_KEY_ALIAS="$APP")
+  else
+    echo "No keystore at $KEYSTORE: debug builds use a throwaway key, release builds are unsigned." >&2
+  fi
+  printf '%s\n' "$password" | "${run[@]}" android-build sh -c \
+    'read -r p; if [ -n "$p" ]; then export ANDROID_KEYSTORE_PASSWORD="$p"; fi; unset p; exec ./gradlew --no-daemon "$@"' sh "$@"
+}
 
 # Serial of the connected phone. Picked explicitly so a command still works
 # when adb briefly lists the phone under more than one transport (mDNS).
@@ -30,20 +51,20 @@ dadb() {
 
 case "${1:-help}" in
   build)
-    docker compose run --rm build
+    gradlew assembleDebug
     ;;
   release)
-    docker compose run --rm build gradle --no-daemon assembleRelease
+    gradlew assembleRelease
     ls -lh "$RELEASE_APK_PATH"
     ;;
   test)
-    docker compose run --rm build gradle --no-daemon testDebugUnitTest
+    gradlew testDebugUnitTest
     ;;
   clean)
-    docker compose run --rm build gradle --no-daemon clean
+    gradlew clean
     ;;
   shell)
-    docker compose run --rm build bash
+    docker run --rm -it --pull never -v "$PWD:/workspace" -v android-gradle:/root/.gradle android-build bash
     ;;
   connect)
     # usage: ./healthfire connect [ip:port]
@@ -76,12 +97,12 @@ case "${1:-help}" in
     dadb shell am start -n "$PKG/.MainActivity"
     ;;
   run)
-    docker compose run --rm build
+    gradlew assembleDebug
     dadb install -r "$APK_PATH"
     dadb shell am start -n "$PKG/.MainActivity"
     ;;
   release-run)
-    docker compose run --rm build gradle --no-daemon assembleRelease
+    gradlew assembleRelease
     dadb install -r "$RELEASE_APK_PATH"
     dadb shell am start -n "$PKG/.MainActivity"
     ;;
@@ -108,9 +129,6 @@ case "${1:-help}" in
   logcat-all)
     dadb logcat -v color
     ;;
-  down)
-    docker compose down
-    ;;
   *)
     cat <<EOF
 healthfire dev workflow
@@ -122,7 +140,7 @@ Build (Docker):
   ./healthfire release             build the release APK
   ./healthfire test                run JVM unit tests
   ./healthfire clean               gradle clean
-  ./healthfire shell               shell into the build container
+  ./healthfire shell               shell into the build image
 
 Device (host adb):
   ./healthfire connect [ip:port]   connect to the phone (Wireless debugging)
@@ -138,7 +156,6 @@ Device (host adb):
   ./healthfire logcat-all          stream everything (noisy)
   ./healthfire uninstall           uninstall from the phone
   ./healthfire disconnect          disconnect all adb devices
-  ./healthfire down                stop Docker Compose
 EOF
     ;;
 esac

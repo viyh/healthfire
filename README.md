@@ -69,11 +69,18 @@ the app's authors.
 
 ## Building
 
-The build runs in Docker, so no JDK or Android SDK is needed on the host -
-just a Docker-compatible runtime (Docker Engine, Colima, Rancher Desktop,
-OrbStack, Podman with the docker shim). Installing onto a phone also needs
-`adb` on the host (Android platform-tools): a Docker container cannot reach a
-LAN-attached device, the host can.
+The build runs in Docker, in the `android-build` image, so no JDK or Android
+SDK is needed on the host - just a Docker-compatible runtime (Docker Engine,
+Colima, Rancher Desktop, OrbStack, Podman with the docker shim). Build that
+image first, from the android-build repository. Installing onto a phone also
+needs `adb` on the host (Android platform-tools): a Docker container cannot
+reach a LAN-attached device, the host can.
+
+Builds are signed with the key in `~/.android-signing/healthfire.p12` (or the
+file `$ANDROID_KEYSTORE` names) when it exists. The wrapper reads its password
+from `$ANDROID_KEYSTORE_PASSWORD` or, on macOS, the login Keychain (service
+`android-signing`, account `healthfire`). Without a key, release builds come
+out unsigned.
 
 The `./healthfire` wrapper drives both:
 
