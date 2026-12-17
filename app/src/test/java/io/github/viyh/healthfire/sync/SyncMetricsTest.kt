@@ -10,6 +10,10 @@ class SyncMetricsTest {
     private fun type(files: Int, records: Int, bytes: Long) =
         TypeMetrics(files, records, bytes)
 
+    /** Records uploads with no date coverage. */
+    private fun MetricsLog.recording(uploads: Map<String, TypeMetrics>, at: Instant) =
+        recording(uploads, emptyMap(), at)
+
     @Test
     fun plusSumsFieldwise() {
         assertEquals(type(3, 30, 300), type(1, 10, 100) + type(2, 20, 200))
@@ -87,10 +91,52 @@ class SyncMetricsTest {
     }
 
     @Test
-    fun recordingEmptyUploadsIsANoOp() {
+    fun recordingNothingIsANoOp() {
         val log = MetricsLog()
             .recording(mapOf("steps" to type(1, 10, 100)), Instant.parse("2026-05-16T00:00:00Z"))
-        assertEquals(log, log.recording(emptyMap(), Instant.parse("2026-05-16T06:00:00Z")))
+        assertEquals(log, log.recording(emptyMap(), emptyMap(), Instant.parse("2026-05-16T06:00:00Z")))
+    }
+
+    @Test
+    fun coverageMergeWidensTheSpanAndKeepsTheLargerDayCount() {
+        assertEquals(
+            TypeCoverage("2026-05-01", "2026-05-20", 12),
+            TypeCoverage("2026-05-05", "2026-05-20", 12)
+                .mergedWith(TypeCoverage("2026-05-01", "2026-05-10", 7)),
+        )
+        assertEquals(
+            TypeCoverage("2026-05-01", "2026-05-10", 7),
+            TypeCoverage().mergedWith(TypeCoverage("2026-05-01", "2026-05-10", 7)),
+        )
+    }
+
+    @Test
+    fun recordingCoverageOnlyMergesCoverageAndLeavesTotalsAlone() {
+        val at = Instant.parse("2026-05-16T06:00:00Z")
+        val log = MetricsLog()
+            .recording(
+                mapOf("steps" to type(1, 10, 100)),
+                mapOf("steps" to TypeCoverage("2026-05-10", "2026-05-15", 6)),
+                at,
+            )
+            .recording(
+                emptyMap(),
+                mapOf(
+                    "steps" to TypeCoverage("2026-05-01", "2026-05-12", 9),
+                    "weight" to TypeCoverage("2026-05-02", "2026-05-02", 1),
+                ),
+                at,
+            )
+
+        assertEquals(mapOf("steps" to type(1, 10, 100)), log.days["2026-05-16"]?.byType)
+        assertEquals(mapOf("steps" to type(1, 10, 100)), log.lifetime)
+        assertEquals(
+            mapOf(
+                "steps" to TypeCoverage("2026-05-01", "2026-05-15", 9),
+                "weight" to TypeCoverage("2026-05-02", "2026-05-02", 1),
+            ),
+            log.coverage,
+        )
     }
 
     @Test
