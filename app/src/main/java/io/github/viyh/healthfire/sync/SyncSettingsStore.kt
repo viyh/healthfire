@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.settingsDataStore by preferencesDataStore(name = "sync_settings")
@@ -14,8 +15,25 @@ private val SYNC_INTERVAL = intPreferencesKey("sync_interval_hours")
 private val SYNC_ON_METERED = booleanPreferencesKey("sync_on_metered")
 private val NOTIFICATIONS_ASKED = booleanPreferencesKey("notifications_asked")
 
+/** The saved background-sync settings, read together. */
+data class SyncSchedule(
+    val enabled: Boolean,
+    val intervalHours: Int,
+    val onMetered: Boolean,
+)
+
 /** Persists the user's sync preferences in app-private storage. */
 class SyncSettingsStore(private val context: Context) {
+
+    /** Reads the background-sync settings in one pass. */
+    suspend fun schedule(): SyncSchedule {
+        val prefs = context.settingsDataStore.data.first()
+        return SyncSchedule(
+            enabled = prefs[AUTO_SYNC] ?: false,
+            intervalHours = prefs[SYNC_INTERVAL] ?: DEFAULT_INTERVAL_HOURS,
+            onMetered = prefs[SYNC_ON_METERED] ?: false,
+        )
+    }
 
     /** Whether the recurring background sync is enabled. Off until turned on. */
     val autoSyncEnabled: Flow<Boolean> =

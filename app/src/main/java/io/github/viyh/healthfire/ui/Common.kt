@@ -1,7 +1,5 @@
 package io.github.viyh.healthfire.ui
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -33,10 +30,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import io.github.viyh.healthfire.hc.HcAvailability
 import io.github.viyh.healthfire.sync.MetricsWindow
 import io.github.viyh.healthfire.ui.theme.KnobOff
 import java.time.Duration
@@ -51,8 +46,7 @@ val ButtonShape = RoundedCornerShape(8.dp)
 
 /** Blocking screen shown when Health Connect cannot be used on this device. */
 @Composable
-fun HealthConnectUnavailableScreen(availability: HcAvailability) {
-    val context = LocalContext.current
+fun HealthConnectUnavailableScreen() {
     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
         Column(
             modifier = Modifier
@@ -63,28 +57,9 @@ fun HealthConnectUnavailableScreen(availability: HcAvailability) {
         ) {
             Text("HealthFire", style = MaterialTheme.typography.headlineMedium)
             Text(
-                text = when (availability) {
-                    HcAvailability.UPDATE_REQUIRED ->
-                        "Health Connect needs to be updated before HealthFire can run."
-                    else ->
-                        "This device does not support Health Connect, so HealthFire cannot run."
-                },
+                text = "This device does not support Health Connect, so HealthFire cannot run.",
                 style = MaterialTheme.typography.bodyLarge,
             )
-            if (availability == HcAvailability.UPDATE_REQUIRED) {
-                Button(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(HEALTH_CONNECT_MARKET_URI)),
-                            )
-                        }
-                    },
-                    shape = ButtonShape,
-                ) {
-                    Text("Update Health Connect")
-                }
-            }
         }
     }
 }
@@ -275,6 +250,3 @@ fun formatRelativeTime(rfc3339: String?, now: Instant = Instant.now()): String {
             .format(then)
     }
 }
-
-private const val HEALTH_CONNECT_MARKET_URI =
-    "market://details?id=com.google.android.apps.healthdata"

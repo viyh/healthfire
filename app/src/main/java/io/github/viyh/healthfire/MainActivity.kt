@@ -45,7 +45,7 @@ private fun HealthfireRoot(viewModel: MainViewModel = viewModel()) {
 
     when {
         state.loading -> LoadingScreen()
-        !state.healthConnectReady -> HealthConnectUnavailableScreen(state.availability)
+        !state.healthConnectReady -> HealthConnectUnavailableScreen()
         !state.setupComplete -> SetupScreen(state = state, viewModel = viewModel)
         else -> MainScreen(state = state, viewModel = viewModel)
     }

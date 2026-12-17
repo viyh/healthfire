@@ -12,7 +12,7 @@ import java.time.Instant
 import kotlin.reflect.KClass
 
 /** Whether Health Connect can be used on this device. */
-enum class HcAvailability { AVAILABLE, UPDATE_REQUIRED, NOT_SUPPORTED }
+enum class HcAvailability { AVAILABLE, NOT_SUPPORTED }
 
 /** Records changed since a token, plus the next token to poll from. */
 data class HcChanges(
@@ -32,8 +32,6 @@ class HealthConnectGateway(private val context: Context) {
     fun availability(): HcAvailability =
         when (HealthConnectClient.getSdkStatus(context)) {
             HealthConnectClient.SDK_AVAILABLE -> HcAvailability.AVAILABLE
-            HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED ->
-                HcAvailability.UPDATE_REQUIRED
             else -> HcAvailability.NOT_SUPPORTED
         }
 
@@ -82,17 +80,6 @@ class HealthConnectGateway(private val context: Context) {
             if (response.records.isNotEmpty()) onPage(response.records)
             pageToken = response.pageToken
         } while (pageToken != null)
-    }
-
-    /** Reads every [recordType] record in [start]..[end] into one list. */
-    suspend fun readAll(
-        recordType: KClass<out Record>,
-        start: Instant,
-        end: Instant,
-    ): List<Record> {
-        val records = ArrayList<Record>()
-        readPaged(recordType, start, end) { records.addAll(it) }
-        return records
     }
 
     /** A Health Connect changes token covering [recordTypes], for incremental sync. */

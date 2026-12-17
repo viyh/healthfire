@@ -2,10 +2,11 @@ package io.github.viyh.healthfire
 
 import android.app.Application
 import android.util.Log
+import io.github.viyh.healthfire.firebase.FirebaseConfig
 import io.github.viyh.healthfire.firebase.FirebaseRuntime
 import io.github.viyh.healthfire.sync.SyncNotifications
+import io.github.viyh.healthfire.sync.SyncSchedule
 import io.github.viyh.healthfire.sync.SyncScheduler
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -22,29 +23,30 @@ class HealthfireApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
-        initializeFirebaseIfConfigured()
+        // Reads the saved config and sync settings once, before any worker runs.
+        val (config, schedule) = runBlocking {
+            container.firebaseConfigStore.load() to container.syncSettingsStore.schedule()
+        }
+        config?.let { initializeFirebase(it) }
         SyncNotifications.ensureChannel(this)
-        reconcileAutoSync()
+        reconcileAutoSync(schedule)
     }
 
-    /** Initializes Firebase from a previously imported config, if there is one. */
-    private fun initializeFirebaseIfConfigured() {
-        val config = runBlocking { container.firebaseConfigStore.load() } ?: return
+    /** Initializes Firebase from a previously imported [config]. */
+    private fun initializeFirebase(config: FirebaseConfig) {
         runCatching { FirebaseRuntime.initialize(this, config) }
             .onFailure { Log.e("Healthfire", "Firebase initialization failed", it) }
     }
 
     /**
-     * Brings WorkManager's recurring sync in line with the saved preference, so
+     * Brings WorkManager's recurring sync in line with the saved [schedule], so
      * a schedule left over from a previous install does not run unbidden.
      */
-    private fun reconcileAutoSync() {
-        val settings = container.syncSettingsStore
-        val enabled = runBlocking { settings.autoSyncEnabled.first() }
-        if (enabled) {
-            val hours = runBlocking { settings.syncIntervalHours.first() }
-            val metered = runBlocking { settings.syncOnMetered.first() }
-            SyncScheduler.enablePeriodicSync(this, hours.toLong(), metered)
+    private fun reconcileAutoSync(schedule: SyncSchedule) {
+        if (schedule.enabled) {
+            SyncScheduler.enablePeriodicSync(
+                this, schedule.intervalHours.toLong(), schedule.onMetered,
+            )
         } else {
             SyncScheduler.disablePeriodicSync(this)
         }

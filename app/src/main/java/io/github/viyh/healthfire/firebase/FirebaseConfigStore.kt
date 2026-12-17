@@ -28,9 +28,4 @@ class FirebaseConfigStore(private val context: Context) {
         val stored = context.dataStore.data.first()[FIREBASE_CONFIG] ?: return null
         return runCatching { Json.decodeFromString<FirebaseConfig>(stored) }.getOrNull()
     }
-
-    /** Removes the stored config, e.g. when resetting first-run setup. */
-    suspend fun clear() {
-        context.dataStore.edit { it.remove(FIREBASE_CONFIG) }
-    }
 }

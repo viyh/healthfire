@@ -19,8 +19,8 @@ import io.github.viyh.healthfire.ui.theme.HealthfireTheme
 
 /**
  * Shown when Health Connect asks the app to justify its data access (the
- * ACTION_SHOW_PERMISSIONS_RATIONALE intent). Health Connect requires every app
- * that requests health permissions to provide this screen.
+ * VIEW_PERMISSION_USAGE intent, through the manifest alias). Health Connect
+ * requires every app that requests health permissions to provide this screen.
  */
 class PermissionsRationaleActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

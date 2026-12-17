@@ -55,11 +55,6 @@
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND" />
 
-    <!-- Health Connect is the package this app reads from. -->
-    <queries>
-        <package android:name="com.google.android.apps.healthdata" />
-    </queries>
-
     <application
         android:name=".HealthfireApp"
         android:allowBackup="false"
@@ -78,15 +73,11 @@
             </intent-filter>
         </activity>
 
-        <!-- Required by Health Connect: shown when the user asks why the app
-             wants their health data. -->
+        <!-- Required by Health Connect: shown, through the alias below, when the
+             user asks why the app wants their health data. -->
         <activity
             android:name=".PermissionsRationaleActivity"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
-            </intent-filter>
-        </activity>
+            android:exported="true" />
 
         <activity-alias
             android:name="ViewPermissionUsageActivity"
