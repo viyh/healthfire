@@ -22,11 +22,14 @@ Health Connect (on-device)
 Each record becomes one JSON line: a flat envelope (record type, timestamps,
 source device, recording method) plus a `payload` object holding the raw
 Health Connect record. Files land at
-`hc/person_uid=<uid>/record_type=<type>/<exported_at>__<uuid>.jsonl` - one file
-per record type per sync, with large types split into size-capped chunks.
+`hc/person_uid=<uid>/record_type=<type>/<exported_at>__<uuid>.jsonl` - one or more
+size-capped files per record type per sync.
 
-The first sync backfills all history; later syncs export only what Health
-Connect reports as changed.
+The first sync backfills all history; later syncs export what Health Connect
+reports as changed, and backfill record types you grant later. An
+interrupted sync resumes where it stopped. A record can be exported more than
+once, so [docs/bigquery.md](docs/bigquery.md) has a view that removes the
+duplicates.
 
 ## Setup
 

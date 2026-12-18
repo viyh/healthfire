@@ -12,7 +12,7 @@ export; the files are plain JSON Lines and any tool can read them.
 
 ## What the bucket holds
 
-healthfire writes one object per record type per sync:
+Each sync writes one or more size-capped objects per record type:
 
 ```
 gs://<bucket>/hc/person_uid=<uid>/record_type=<type>/<exported_at>__<uuid>.jsonl
@@ -102,10 +102,37 @@ files are picked up on the next query; there is nothing to refresh. To force
 every query to prune by partition (a cost guard), add
 `require_hive_partition_filter = TRUE` to `OPTIONS`.
 
+## Remove duplicates with a view
+
+The export is at-least-once: one Health Connect record can land in more than
+one file. Each edit to a record exports it again, an interrupted sync repeats
+up to one file, and a full backfill exports everything again (after
+**Start over**, or after 30 days without a sync, when Health Connect's
+changes token expires). Every copy keeps the record's `hc_record_id`, so a
+view that keeps only the latest version of each record gives exact results:
+
+```sql
+CREATE OR REPLACE VIEW `<project>.<dataset>.hc_latest` AS
+SELECT * EXCEPT (version)
+FROM (
+  SELECT *,
+         ROW_NUMBER() OVER (
+           PARTITION BY person_uid, record_type, hc_record_id
+           ORDER BY hc_last_modified DESC, exported_at DESC
+         ) AS version
+  FROM `<project>.<dataset>.hc_records`
+)
+WHERE version = 1;
+```
+
+Query `hc_latest` for analysis. Query `hc_records` when you want every
+exported copy, for example to see how a record was edited over time.
+
 ## Sample queries
 
-Always filter on `record_type` (a partition key): BigQuery then scans only
-that type's objects instead of the whole export.
+These use the `hc_latest` view. Filter on `record_type`, a partition key, so
+BigQuery can skip the other types' objects instead of reading the whole
+export.
 
 ### What is in your export
 
@@ -114,7 +141,7 @@ SELECT record_type,
        COUNT(*) AS records,
        MIN(recorded_at) AS earliest,
        MAX(recorded_at) AS latest
-FROM `<project>.<dataset>.hc_records`
+FROM `<project>.<dataset>.hc_latest`
 GROUP BY record_type
 ORDER BY records DESC;
 ```
@@ -126,7 +153,7 @@ SELECT recorded_at,
        LAX_FLOAT64(payload.systolic.value) AS systolic_mmhg,
        LAX_FLOAT64(payload.diastolic.value) AS diastolic_mmhg,
        source_app
-FROM `<project>.<dataset>.hc_records`
+FROM `<project>.<dataset>.hc_latest`
 WHERE record_type = 'blood_pressure'
 ORDER BY recorded_at DESC;
 ```
@@ -140,7 +167,7 @@ power in watts - read `.value` and convert:
 ```sql
 SELECT recorded_at,
        LAX_FLOAT64(payload.weight.value) / 1000 AS weight_kg
-FROM `<project>.<dataset>.hc_records`
+FROM `<project>.<dataset>.hc_latest`
 WHERE record_type = 'weight'
 ORDER BY recorded_at DESC
 LIMIT 20;
@@ -154,7 +181,7 @@ record. Unnest `payload.samples`:
 ```sql
 SELECT TIMESTAMP(JSON_VALUE(sample.time)) AS sample_time,
        LAX_INT64(sample.beatsPerMinute) AS bpm
-FROM `<project>.<dataset>.hc_records`,
+FROM `<project>.<dataset>.hc_latest`,
      UNNEST(JSON_QUERY_ARRAY(payload, '$.samples')) AS sample
 WHERE record_type = 'heart_rate'
   AND DATE(recorded_at) = '2026-05-06'
@@ -172,7 +199,7 @@ SELECT hc_record_id,
        SUM(IF(LAX_INT64(stage.stage) = 5, minutes, 0)) AS deep_min,
        SUM(IF(LAX_INT64(stage.stage) = 4, minutes, 0)) AS light_min,
        SUM(IF(LAX_INT64(stage.stage) = 6, minutes, 0)) AS rem_min
-FROM `<project>.<dataset>.hc_records`,
+FROM `<project>.<dataset>.hc_latest`,
      UNNEST(JSON_QUERY_ARRAY(payload, '$.stages')) AS stage,
      UNNEST([TIMESTAMP_DIFF(
        TIMESTAMP(JSON_VALUE(stage.endTime)),
