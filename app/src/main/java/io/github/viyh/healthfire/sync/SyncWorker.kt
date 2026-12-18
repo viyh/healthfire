@@ -23,19 +23,10 @@ class SyncWorker(
         Log.i(TAG, "SyncWorker: started")
         val container = (applicationContext as HealthfireApp).container
 
-        // The first sync backfills years of history and can run long; promote
-        // it to a foreground service so the OS keeps it alive. Routine
-        // incremental syncs are short and stay as silent background work.
-        if (container.syncStateStore.load().changesToken == null) {
-            runCatching {
-                setForeground(SyncNotifications.backfillForegroundInfo(applicationContext))
-            }.onFailure {
-                if (it is CancellationException) throw it
-                Log.w(TAG, "SyncWorker: setForeground failed", it)
-            }
-        }
-
-        val result = container.syncEngine.sync()
+        // A backfill reads years of history and can run long; promote it to a
+        // foreground service so the OS keeps it alive. Routine incremental
+        // syncs are short and stay as silent background work.
+        val result = container.syncEngine.sync(onBackfill = ::promoteToForeground)
         Log.i(TAG, "SyncWorker: finished - $result")
         val store = container.syncStateStore
         return when (result) {
@@ -55,6 +46,16 @@ class SyncWorker(
                 if (retry) Result.retry() else Result.failure()
             }
             SyncResult.Skipped, SyncResult.Stopped -> Result.success()
+        }
+    }
+
+    /** Shows the backfill notification and runs on as a foreground service, when allowed. */
+    private suspend fun promoteToForeground() {
+        runCatching {
+            setForeground(SyncNotifications.backfillForegroundInfo(applicationContext))
+        }.onFailure {
+            if (it is CancellationException) throw it
+            Log.w(TAG, "SyncWorker: setForeground failed", it)
         }
     }
 

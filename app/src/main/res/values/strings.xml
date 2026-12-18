@@ -6,5 +6,5 @@
     <string name="sync_channel_name">Health Connect sync</string>
     <string name="sync_channel_description">Shown while health data is being exported.</string>
     <string name="sync_backfill_title">Exporting health history</string>
-    <string name="sync_backfill_text">Backfilling Health Connect data. This runs once.</string>
+    <string name="sync_backfill_text">Backfilling Health Connect data.</string>
 </resources>

@@ -10,8 +10,8 @@ import io.github.viyh.healthfire.R
 
 /**
  * The notification channel and foreground-service notification used while a
- * sync runs. Only the long initial backfill runs in the foreground; routine
- * incremental syncs are silent background work.
+ * sync runs. Only a backfill runs in the foreground; routine incremental
+ * syncs are silent background work.
  */
 object SyncNotifications {
 
@@ -29,7 +29,7 @@ object SyncNotifications {
             .createNotificationChannel(channel)
     }
 
-    /** Foreground-service notification shown while the initial backfill runs. */
+    /** Foreground-service notification shown while a backfill runs. */
     fun backfillForegroundInfo(context: Context): ForegroundInfo {
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setContentTitle(context.getString(R.string.sync_backfill_title))

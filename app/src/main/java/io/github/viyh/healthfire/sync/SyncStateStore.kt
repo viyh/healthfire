@@ -11,13 +11,18 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /**
- * State carried between syncs. A null [changesToken] means the backfill has
- * not finished yet; once set, the token drives incremental syncs.
+ * State carried between syncs. A null [changesToken] means a backfill is
+ * pending; once set, the token drives incremental syncs for [tokenTypes].
+ * [backfillComplete] is true once the first backfill has finished.
  *
  * While a backfill runs, [backfillToken] holds the changes token taken at its
- * start and [backfillDoneTypes] lists the record types already exported, so an
- * interrupted backfill resumes instead of restarting. Both reset, and
- * [changesToken] is set, only when the backfill completes.
+ * start, [backfillTokenTypes] the record types that token covers, and
+ * [backfillDoneTypes] the types already exported. [backfillPartial] marks how
+ * far the current type got, so an interrupted backfill resumes instead of
+ * restarting. All four reset, and [changesToken] is set, when it completes.
+ *
+ * Empty [tokenTypes] or [backfillTokenTypes] come from state saved before
+ * those fields existed; the sync treats them as the types granted now.
  */
 @Serializable
 data class SyncState(
@@ -26,6 +31,20 @@ data class SyncState(
     val backfillComplete: Boolean = false,
     val backfillToken: String? = null,
     val backfillDoneTypes: List<String> = emptyList(),
+    val tokenTypes: List<String> = emptyList(),
+    val backfillTokenTypes: List<String> = emptyList(),
+    val backfillPartial: PartialBackfill? = null,
+)
+
+/**
+ * How far the backfill of [recordType] got: every record starting before
+ * [resumeFrom] (RFC 3339) is uploaded, and [coverage] is their date span.
+ */
+@Serializable
+data class PartialBackfill(
+    val recordType: String,
+    val resumeFrom: String,
+    val coverage: TypeCoverage = TypeCoverage(),
 )
 
 /**
@@ -47,10 +66,7 @@ private val LAST_FAILURE = stringPreferencesKey("last_failure")
 class SyncStateStore(private val context: Context) {
 
     /** The stored state, or a fresh [SyncState] if nothing has been saved. */
-    suspend fun load(): SyncState {
-        val stored = context.syncDataStore.data.first()[SYNC_STATE] ?: return SyncState()
-        return runCatching { Json.decodeFromString<SyncState>(stored) }.getOrDefault(SyncState())
-    }
+    suspend fun load(): SyncState = decode(context.syncDataStore.data.first()[SYNC_STATE])
 
     suspend fun save(state: SyncState) {
         context.syncDataStore.edit { it[SYNC_STATE] = Json.encodeToString(state) }
@@ -79,5 +95,12 @@ class SyncStateStore(private val context: Context) {
             it.remove(SYNC_STATE)
             it.remove(LAST_FAILURE)
         }
+    }
+
+    internal companion object {
+        /** The [SyncState] in [stored], or a fresh one if there is none or it can't be read. */
+        fun decode(stored: String?): SyncState =
+            stored?.let { runCatching { Json.decodeFromString<SyncState>(it) }.getOrNull() }
+                ?: SyncState()
     }
 }

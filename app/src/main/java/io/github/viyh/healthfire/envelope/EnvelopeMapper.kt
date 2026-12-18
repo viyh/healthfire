@@ -67,6 +67,16 @@ object EnvelopeMapper {
         )
     }
 
+    /**
+     * The time Health Connect orders the [envelope]'s record by: its start,
+     * or its instant for an instantaneous record. Null if it has neither.
+     */
+    fun sortTime(envelope: HcEnvelope): Instant? {
+        val fields = envelope.payload as? JsonObject ?: return null
+        val time = fields.stringAt("startTime") ?: fields.stringAt("time") ?: return null
+        return Instant.parse(time)
+    }
+
     private fun rfc3339(instant: Instant): String =
         DateTimeFormatter.ISO_INSTANT.format(instant)
 

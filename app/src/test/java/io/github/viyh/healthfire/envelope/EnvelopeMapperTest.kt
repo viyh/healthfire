@@ -1,5 +1,6 @@
 package io.github.viyh.healthfire.envelope
 
+import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.StepsRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Device
@@ -52,6 +53,28 @@ class EnvelopeMapperTest {
         assertEquals("2026-05-15T15:42:00Z", envelope.recorded_at)
         assertNull(envelope.recorded_at_end)
         assertNull(envelope.zone_offset)
+    }
+
+    @Test
+    fun sortTimeIsTheStartOrInstantTimeAtFullPrecision() {
+        val steps = StepsRecord(
+            Instant.parse("2026-05-15T15:42:00.123456789Z"),
+            null,
+            Instant.parse("2026-05-15T16:00:00Z"),
+            null,
+            500L,
+            Metadata.unknownRecordingMethod(),
+        )
+        val weight = WeightRecord(
+            Instant.parse("2026-05-15T15:42:00.5Z"),
+            null,
+            Mass.kilograms(70.0),
+            Metadata.unknownRecordingMethod(),
+        )
+        fun sortTimeOf(record: Record) =
+            EnvelopeMapper.sortTime(EnvelopeMapper.toEnvelope(record, "uid-1", exportedAt, "0.1.0"))
+        assertEquals(Instant.parse("2026-05-15T15:42:00.123456789Z"), sortTimeOf(steps))
+        assertEquals(Instant.parse("2026-05-15T15:42:00.5Z"), sortTimeOf(weight))
     }
 
     @Test

@@ -14,13 +14,6 @@ import kotlin.reflect.KClass
 /** Whether Health Connect can be used on this device. */
 enum class HcAvailability { AVAILABLE, NOT_SUPPORTED }
 
-/** Records changed since a token, plus the next token to poll from. */
-data class HcChanges(
-    val upsertedRecords: List<Record>,
-    val nextToken: String,
-    val tokenExpired: Boolean,
-)
-
 /**
  * Thin wrapper over [HealthConnectClient]. Reading is generic: the gateway
  * holds no per-record-type logic, it reads whichever of [RecordTypes.ALL] the
@@ -59,13 +52,13 @@ class HealthConnectGateway(private val context: Context) {
     }
 
     /**
-     * Reads every [recordType] record in [start]..[end], invoking [onPage] for
-     * each Health Connect page so the caller never holds the whole result.
+     * Reads every [recordType] record from [start] on, in ascending start-time
+     * order, invoking [onPage] for each Health Connect page so the caller
+     * never holds the whole result.
      */
     suspend fun readPaged(
         recordType: KClass<out Record>,
         start: Instant,
-        end: Instant,
         onPage: suspend (List<Record>) -> Unit,
     ) {
         var pageToken: String? = null
@@ -73,7 +66,8 @@ class HealthConnectGateway(private val context: Context) {
             val response = client.readRecords(
                 ReadRecordsRequest(
                     recordType = recordType,
-                    timeRangeFilter = TimeRangeFilter.between(start, end),
+                    timeRangeFilter = TimeRangeFilter.after(start),
+                    ascendingOrder = true,
                     pageToken = pageToken,
                 ),
             )
@@ -87,24 +81,23 @@ class HealthConnectGateway(private val context: Context) {
         client.getChangesToken(ChangesTokenRequest(recordTypes))
 
     /**
-     * Polls all changes since [token], following pagination. Deletions are
-     * ignored (the export is append-only). [HcChanges.tokenExpired] is true if
-     * the token has aged out and the caller must re-baseline.
+     * Polls all changes since [token], invoking [onPage] with each page's
+     * inserted or updated records and the token that follows the page.
+     * Deletions are ignored (the export is append-only). Returns false if the
+     * token has aged out and the caller must re-baseline.
      */
-    suspend fun changesSince(token: String): HcChanges {
-        val upserted = ArrayList<Record>()
+    suspend fun changesSince(
+        token: String,
+        onPage: suspend (upserted: List<Record>, nextToken: String) -> Unit,
+    ): Boolean {
         var current = token
         while (true) {
             val response = client.getChanges(current)
-            if (response.changesTokenExpired) {
-                return HcChanges(emptyList(), current, tokenExpired = true)
-            }
-            for (change in response.changes) {
-                if (change is UpsertionChange) upserted.add(change.record)
-            }
+            if (response.changesTokenExpired) return false
+            val upserted = response.changes.filterIsInstance<UpsertionChange>().map { it.record }
+            onPage(upserted, response.nextChangesToken)
             current = response.nextChangesToken
-            if (!response.hasMore) break
+            if (!response.hasMore) return true
         }
-        return HcChanges(upserted, current, tokenExpired = false)
     }
 }

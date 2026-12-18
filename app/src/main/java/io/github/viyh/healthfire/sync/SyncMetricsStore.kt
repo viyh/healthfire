@@ -43,6 +43,20 @@ data class TypeCoverage(
         lastDay = listOfNotNull(lastDay, other.lastDay).maxOrNull(),
         days = maxOf(days, other.days),
     )
+
+    /**
+     * Adds [newDays] ("yyyy-MM-dd") from records read after the ones counted
+     * here. Reads come in ascending date order, so days up to [lastDay] are
+     * already counted and only later ones add to [days].
+     */
+    fun extendedBy(newDays: Set<String>): TypeCoverage {
+        if (newDays.isEmpty()) return this
+        return TypeCoverage(
+            firstDay = listOfNotNull(firstDay, newDays.min()).min(),
+            lastDay = listOfNotNull(lastDay, newDays.max()).max(),
+            days = days + newDays.count { lastDay == null || it > lastDay },
+        )
+    }
 }
 
 /** Everything uploaded on one UTC calendar day, broken down by record type. */

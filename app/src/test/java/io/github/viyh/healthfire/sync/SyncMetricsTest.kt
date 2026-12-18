@@ -15,6 +15,40 @@ class SyncMetricsTest {
         recording(uploads, emptyMap(), at)
 
     @Test
+    fun extendedByCountsOnlyDaysAfterTheLastCountedDay() {
+        val counted = TypeCoverage("2026-05-01", "2026-05-03", 3)
+        assertEquals(
+            TypeCoverage("2026-05-01", "2026-05-05", 5),
+            counted.extendedBy(setOf("2026-05-03", "2026-05-04", "2026-05-05")),
+        )
+    }
+
+    @Test
+    fun extendedByFromNothingCountsEveryDay() {
+        assertEquals(
+            TypeCoverage("2026-05-01", "2026-05-02", 2),
+            TypeCoverage().extendedBy(setOf("2026-05-02", "2026-05-01")),
+        )
+    }
+
+    @Test
+    fun extendedByAcrossAResumeMatchesOnePass() {
+        val days = listOf("2026-05-01", "2026-05-02", "2026-05-02", "2026-05-03", "2026-05-04")
+        val onePass = TypeCoverage().extendedBy(days.toSet())
+        // The resumed read repeats the record the checkpoint was taken at.
+        val resumed = TypeCoverage()
+            .extendedBy(days.subList(0, 3).toSet())
+            .extendedBy(days.subList(2, 5).toSet())
+        assertEquals(onePass, resumed)
+    }
+
+    @Test
+    fun extendedByNoDaysIsANoOp() {
+        val coverage = TypeCoverage("2026-05-01", "2026-05-03", 3)
+        assertEquals(coverage, coverage.extendedBy(emptySet()))
+    }
+
+    @Test
     fun plusSumsFieldwise() {
         assertEquals(type(3, 30, 300), type(1, 10, 100) + type(2, 20, 200))
     }

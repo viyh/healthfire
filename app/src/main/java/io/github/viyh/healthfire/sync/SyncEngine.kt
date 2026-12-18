@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.health.connect.client.records.Record
 import com.google.firebase.storage.StorageException
 import io.github.viyh.healthfire.envelope.EnvelopeMapper
+import io.github.viyh.healthfire.envelope.HcEnvelope
 import io.github.viyh.healthfire.envelope.JsonlFile
 import io.github.viyh.healthfire.envelope.JsonlWriter
 import io.github.viyh.healthfire.firebase.AuthManager
@@ -66,9 +67,11 @@ sealed interface SyncProgress {
 
 /**
  * Orchestrates a sync: read Health Connect, wrap each record in an envelope,
- * and upload it as JSON Lines - one file per record type (large types split
- * into a few size-capped files). The first run backfills history and takes a
- * changes token; later runs export only what Health Connect reports as changed.
+ * and upload it as JSON Lines in size-capped files per record type. The first
+ * run backfills history and takes a changes token; later runs export what
+ * Health Connect reports as changed, and backfill record types granted since.
+ * Progress is saved after every upload, so an interrupted sync resumes with
+ * at most one file's worth of records sent again.
  */
 class SyncEngine(
     private val gateway: HealthConnectGateway,
@@ -91,16 +94,18 @@ class SyncEngine(
 
     /**
      * Runs one sync and returns its outcome; returns [SyncResult.Skipped] if
-     * another sync is already running. Never throws, except on cancellation.
+     * another sync is already running. [onBackfill] runs when a backfill
+     * starts, so the caller can keep a long run alive. Never throws, except on
+     * cancellation.
      */
-    suspend fun sync(): SyncResult {
+    suspend fun sync(onBackfill: suspend () -> Unit = {}): SyncResult {
         if (!lock.tryLock()) {
             Log.i(TAG, "sync: skipped, another sync is running")
             return SyncResult.Skipped
         }
         try {
             return coroutineScope {
-                val run = async { syncCatching() }
+                val run = async { syncCatching(onBackfill) }
                 current = run
                 try {
                     run.await()
@@ -123,9 +128,9 @@ class SyncEngine(
         current?.cancel()
     }
 
-    private suspend fun syncCatching(): SyncResult =
+    private suspend fun syncCatching(onBackfill: suspend () -> Unit): SyncResult =
         try {
-            runSync()
+            runSync(onBackfill)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -133,8 +138,12 @@ class SyncEngine(
             SyncResult.Failure(e.message ?: "Sync failed.", retryable = isTransient(e))
         }
 
-    /** Checks the preconditions, then backfills or exports the latest changes. */
-    private suspend fun runSync(): SyncResult {
+    /**
+     * Checks the preconditions, exports the latest changes, then backfills
+     * what needs it: everything on the first run or after the changes token
+     * expires, and otherwise only record types granted since the last backfill.
+     */
+    private suspend fun runSync(onBackfill: suspend () -> Unit): SyncResult {
         if (gateway.availability() != HcAvailability.AVAILABLE) {
             return SyncResult.Failure("Health Connect is not available.", retryable = false)
         }
@@ -146,171 +155,215 @@ class SyncEngine(
         }
 
         val exportedAt = Instant.now()
-        val state = stateStore.load()
-        Log.i(TAG, "sync: starting (backfill=${state.changesToken == null})")
-        _progress.value = SyncProgress.Running(
-            backfill = state.changesToken == null,
-            recordTypesTotal = if (state.changesToken == null) grantedTypes.size else 0,
-        )
+        val granted = grantedTypes.map(RecordTypes::recordTypeName)
+        var state = stateStore.load()
         val token = state.changesToken
-        val byType = if (token == null) {
-            backfill(state, grantedTypes, personUid, exportedAt)
-        } else {
-            incremental(token, grantedTypes, personUid, exportedAt)
+        Log.i(TAG, "sync: starting (backfill=${token == null})")
+        _progress.value = SyncProgress.Running(backfill = token == null)
+        var records = 0
+        if (token != null) {
+            val covered = state.tokenTypes.ifEmpty { granted }
+            val added = granted.filter { it !in covered }
+            // Taken before the current token drains, so no change falls between the two.
+            val widerToken = if (added.isEmpty()) {
+                null
+            } else {
+                gateway.getChangesToken(grantedTypes.toSet())
+            }
+            val draining = state.copy(tokenTypes = covered)
+            val drained = drainChanges(draining, token, personUid, exportedAt)
+            if (drained != null && widerToken == null) return complete(drained)
+            state = if (drained == null) {
+                // The token aged out (unused for more than 30 days); re-baseline
+                // with a fresh backfill.
+                Log.i(TAG, "incremental: token expired, re-baselining")
+                SyncState(lastSyncAt = state.lastSyncAt, backfillComplete = state.backfillComplete)
+            } else {
+                Log.i(TAG, "sync: backfilling newly granted ${added.joinToString()}")
+                records += drained
+                SyncState(
+                    lastSyncAt = rfc3339(exportedAt),
+                    backfillComplete = state.backfillComplete,
+                    backfillToken = widerToken,
+                    backfillTokenTypes = granted,
+                    backfillDoneTypes = covered,
+                )
+            }
+            stateStore.save(state)
         }
-        val records = byType.values.sumOf { it.records }
+        onBackfill()
+        records += backfill(state, grantedTypes, personUid, exportedAt)
+        return complete(records)
+    }
+
+    private fun complete(records: Int): SyncResult {
         Log.i(TAG, "sync: complete, $records datapoints exported")
         return SyncResult.Success(records)
     }
 
     /**
-     * Exports all history, one record type at a time. Resumable: the changes
-     * token is taken once and each completed type is checkpointed - its sync
-     * state and its metrics - so an interrupted run picks up from the next
-     * unexported type and the recorded totals stay accurate.
+     * Exports the full history of each record type the backfill token covers,
+     * one type at a time, and returns the number of records exported.
+     * Resumable: the token is taken once, and progress is saved after every
+     * uploaded file, so an interrupted run picks up where it stopped.
      */
     private suspend fun backfill(
-        state: SyncState,
-        types: List<KClass<out Record>>,
+        start: SyncState,
+        grantedTypes: List<KClass<out Record>>,
         personUid: String,
         exportedAt: Instant,
-    ): Map<String, TypeMetrics> {
+    ): Int {
+        val granted = grantedTypes.map(RecordTypes::recordTypeName)
         // Keep the original token across resumes so the first incremental sync
         // still catches whatever changed while the backfill was running.
-        val token = state.backfillToken ?: gateway.getChangesToken(types.toSet())
-        if (state.backfillToken == null) {
-            stateStore.save(SyncState(backfillToken = token))
+        var state = if (start.backfillToken == null) {
+            start.copy(
+                backfillToken = gateway.getChangesToken(grantedTypes.toSet()),
+                backfillTokenTypes = granted,
+            )
+        } else {
+            start.copy(backfillTokenTypes = start.backfillTokenTypes.ifEmpty { granted })
         }
-        val doneTypes = state.backfillDoneTypes.toMutableSet()
-        val totals = HashMap<String, TypeMetrics>()
+        stateStore.save(state)
+        // Types granted after the token was taken are added by a later sync.
+        val types = grantedTypes.filter {
+            RecordTypes.recordTypeName(it) in state.backfillTokenTypes
+        }
+        updateProgress { it.copy(backfill = true, recordTypesTotal = types.size) }
+        var records = 0
         types.forEachIndexed { index, type ->
             val typeName = RecordTypes.recordTypeName(type)
             updateProgress {
                 it.copy(recordTypesDone = index, currentType = typeName, currentDate = null)
             }
-            if (typeName in doneTypes) {
-                Log.i(TAG, "backfill: $typeName (${index + 1}/${types.size}) already done")
-            } else {
-                Log.i(TAG, "backfill: reading $typeName (${index + 1}/${types.size})")
-                val dates = HashMap<String, MutableSet<String>>()
-                val typeMetrics = exportType(type, typeName, personUid, exportedAt, dates)
-                Log.i(
-                    TAG,
-                    "backfill: $typeName done (${typeMetrics.records} records, " +
-                        "${typeMetrics.files} files)",
-                )
-                if (typeMetrics.records > 0) {
-                    recordMetrics(
-                        mapOf(typeName to typeMetrics),
-                        mapOf(typeName to coverageOf(dates[typeName])),
-                        exportedAt,
-                    )
-                }
-                totals[typeName] = typeMetrics
-                doneTypes.add(typeName)
-                // Checkpoint so an interrupted run resumes from the next type.
-                stateStore.save(
-                    SyncState(backfillToken = token, backfillDoneTypes = doneTypes.toList()),
-                )
+            val position = "${index + 1}/${types.size}"
+            if (typeName in state.backfillDoneTypes) {
+                Log.i(TAG, "backfill: $typeName ($position) already done")
+                return@forEachIndexed
             }
+            val partial = state.backfillPartial?.takeIf { it.recordType == typeName }
+            val from = partial?.resumeFrom ?: "the start"
+            Log.i(TAG, "backfill: reading $typeName ($position) from $from")
+            val exported = exportType(type, typeName, partial, personUid, exportedAt) {
+                state = state.copy(backfillPartial = it)
+                stateStore.save(state)
+            }
+            Log.i(TAG, "backfill: $typeName done ($exported records)")
+            records += exported
+            state = state.copy(
+                backfillDoneTypes = state.backfillDoneTypes + typeName,
+                backfillPartial = null,
+            )
+            stateStore.save(state)
         }
         updateProgress { it.copy(recordTypesDone = types.size, currentType = null) }
         stateStore.save(
             SyncState(
-                changesToken = token,
+                changesToken = state.backfillToken,
+                tokenTypes = state.backfillTokenTypes,
                 lastSyncAt = rfc3339(exportedAt),
                 backfillComplete = true,
             ),
         )
-        return totals
+        return records
     }
 
-    /** Reads one record type's full history and uploads it as size-capped files. */
+    /**
+     * Reads one record type's history from [partial]'s checkpoint, or from the
+     * start, and uploads it as size-capped files, calling [checkpoint] after
+     * each file. Returns the number of records exported.
+     */
     private suspend fun exportType(
         type: KClass<out Record>,
         typeName: String,
+        partial: PartialBackfill?,
         personUid: String,
         exportedAt: Instant,
-        dates: MutableMap<String, MutableSet<String>>,
-    ): TypeMetrics {
+        checkpoint: suspend (PartialBackfill) -> Unit,
+    ): Int {
         val writer = JsonlWriter()
-        val tally = HashMap<String, TypeMetrics>()
-        gateway.readPaged(type, BACKFILL_START, exportedAt) { page ->
+        var coverage = partial?.coverage ?: TypeCoverage()
+        val pendingDays = HashSet<String>()
+        var records = 0
+        val from = partial?.let { Instant.parse(it.resumeFrom) } ?: BACKFILL_START
+        gateway.readPaged(type, from) { page ->
             for (record in page) {
-                exportRecord(record, writer, personUid, exportedAt, tally, dates)
+                val envelope = envelope(record, personUid, exportedAt)
+                pendingDays.add(dayOf(envelope))
+                records++
+                val file = writer.add(envelope) ?: continue
+                uploadFile(file, personUid, exportedAt)
+                coverage = coverage.extendedBy(pendingDays)
+                pendingDays.clear()
+                // Resume from this record's start: records sharing it may not be uploaded yet.
+                val resumeFrom = EnvelopeMapper.sortTime(envelope) ?: continue
+                checkpoint(PartialBackfill(typeName, rfc3339(resumeFrom), coverage))
             }
             Log.i(TAG, "backfill: $typeName +${page.size}")
         }
-        writer.flush().forEach { uploadFile(it, personUid, exportedAt, tally) }
-        return tally[typeName] ?: TypeMetrics()
+        writer.flush().forEach { uploadFile(it, personUid, exportedAt) }
+        coverage = coverage.extendedBy(pendingDays)
+        if (coverage.days > 0) {
+            recordMetrics(emptyMap(), mapOf(typeName to coverage), exportedAt)
+        }
+        return records
     }
 
-    /** Later runs: export the records Health Connect reports as changed. */
-    private suspend fun incremental(
+    /**
+     * Exports the records changed since [token] one page at a time, saving the
+     * token that follows each page once the page is uploaded. Returns the
+     * number of records exported, or null if the token has expired.
+     */
+    private suspend fun drainChanges(
+        start: SyncState,
         token: String,
-        types: List<KClass<out Record>>,
         personUid: String,
         exportedAt: Instant,
-    ): Map<String, TypeMetrics> {
-        val changes = gateway.changesSince(token)
-        if (changes.tokenExpired) {
-            // The token aged out (unused for more than 30 days); re-baseline
-            // with a fresh backfill.
-            Log.i(TAG, "incremental: token expired, re-baselining")
-            _progress.value = SyncProgress.Running(backfill = true, recordTypesTotal = types.size)
-            return backfill(SyncState(), types, personUid, exportedAt)
+    ): Int? {
+        var state = start
+        var records = 0
+        val completed = gateway.changesSince(token) { upserted, nextToken ->
+            Log.i(TAG, "incremental: ${upserted.size} changed records")
+            val writer = JsonlWriter()
+            val days = HashMap<String, MutableSet<String>>()
+            for (record in upserted) {
+                val envelope = envelope(record, personUid, exportedAt)
+                days.getOrPut(envelope.record_type) { HashSet() }.add(dayOf(envelope))
+                writer.add(envelope)?.let { uploadFile(it, personUid, exportedAt) }
+            }
+            writer.flush().forEach { uploadFile(it, personUid, exportedAt) }
+            recordMetrics(
+                emptyMap(),
+                days.mapValues { TypeCoverage().extendedBy(it.value) },
+                exportedAt,
+            )
+            records += upserted.size
+            state = state.copy(changesToken = nextToken)
+            stateStore.save(state)
         }
-        Log.i(TAG, "incremental: ${changes.upsertedRecords.size} changed records")
-        val writer = JsonlWriter()
-        val totals = HashMap<String, TypeMetrics>()
-        val dates = HashMap<String, MutableSet<String>>()
-        for (record in changes.upsertedRecords) {
-            exportRecord(record, writer, personUid, exportedAt, totals, dates)
-        }
-        writer.flush().forEach { uploadFile(it, personUid, exportedAt, totals) }
-        recordMetrics(totals, dates.mapValues { coverageOf(it.value) }, exportedAt)
-        stateStore.save(
-            SyncState(
-                changesToken = changes.nextToken,
-                lastSyncAt = rfc3339(exportedAt),
-                backfillComplete = true,
-            ),
-        )
-        return totals
+        if (!completed) return null
+        stateStore.save(state.copy(lastSyncAt = rfc3339(exportedAt)))
+        return records
     }
 
-    /** Envelopes one record into [writer]; uploads and tallies any file it completes. */
-    private suspend fun exportRecord(
-        record: Record,
-        writer: JsonlWriter,
-        personUid: String,
-        exportedAt: Instant,
-        tally: MutableMap<String, TypeMetrics>,
-        dates: MutableMap<String, MutableSet<String>>,
-    ) {
+    /** Wraps [record] in an envelope and advances the live progress. */
+    private fun envelope(record: Record, personUid: String, exportedAt: Instant): HcEnvelope {
         val envelope = EnvelopeMapper.toEnvelope(record, personUid, exportedAt, appVersion)
-        writer.add(envelope)?.let { uploadFile(it, personUid, exportedAt, tally) }
-        dates.getOrPut(envelope.record_type) { HashSet() }
-            .add(envelope.recorded_at.substringBefore('T'))
         updateProgress {
             it.copy(
                 recordsExported = it.recordsExported + 1,
                 currentDate = laterDate(it.currentDate, envelope.recorded_at),
             )
         }
+        return envelope
     }
 
-    /** Uploads [file], adds it to [tally], and advances the file count. */
-    private suspend fun uploadFile(
-        file: JsonlFile,
-        personUid: String,
-        exportedAt: Instant,
-        tally: MutableMap<String, TypeMetrics>,
-    ) {
+    /** Uploads [file], adds it to the metrics, and advances the file count. */
+    private suspend fun uploadFile(file: JsonlFile, personUid: String, exportedAt: Instant) {
         uploader.upload(file, personUid, exportedAt)
         val bytes = file.jsonl.toByteArray(Charsets.UTF_8).size.toLong()
-        tally[file.recordType] = (tally[file.recordType] ?: TypeMetrics()) +
-            TypeMetrics(files = 1, records = file.recordCount, bytes = bytes)
+        val metrics = TypeMetrics(files = 1, records = file.recordCount, bytes = bytes)
+        recordMetrics(mapOf(file.recordType to metrics), emptyMap(), exportedAt)
         updateProgress { it.copy(filesUploaded = it.filesUploaded + 1) }
     }
 
@@ -327,7 +380,10 @@ class SyncEngine(
         return if (current == null || date > current) date else current
     }
 
-    /** Saves one run's metrics; a failure here does not fail the sync. */
+    /** The "yyyy-MM-dd" date the [envelope]'s record starts on. */
+    private fun dayOf(envelope: HcEnvelope): String = envelope.recorded_at.substringBefore('T')
+
+    /** Saves metrics for uploads and date coverage; a failure here does not fail the sync. */
     private suspend fun recordMetrics(
         uploads: Map<String, TypeMetrics>,
         coverage: Map<String, TypeCoverage>,
@@ -347,12 +403,6 @@ class SyncEngine(
         is SecurityException -> false
         is StorageException -> error.errorCode !in PERMANENT_STORAGE_ERRORS
         else -> true
-    }
-
-    /** Builds a [TypeCoverage] from the set of distinct "yyyy-MM-dd" days seen. */
-    private fun coverageOf(days: Set<String>?): TypeCoverage {
-        if (days.isNullOrEmpty()) return TypeCoverage()
-        return TypeCoverage(days.minOrNull(), days.maxOrNull(), days.size)
     }
 
     private fun rfc3339(instant: Instant): String =
