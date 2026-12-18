@@ -22,6 +22,12 @@ service-account*.json
 .env
 .env.*
 
+# Terraform state, variables, and provider cache
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+
 # Tooling / IDE
 .idea/
 *.iml
