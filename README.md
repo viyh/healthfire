@@ -58,6 +58,21 @@ terraform output -raw google_services_json_base64 | base64 -d > google-services.
 See [Building](#building) below. Copy the `google-services.json` onto the
 phone (e.g. to Downloads) before the first run.
 
+Google sign-in works only for an APK whose signing certificate is registered
+with your Firebase Android app. In the Firebase console (Project settings ->
+General -> Your apps), add the SHA-1 fingerprint of the APK you install:
+
+- The APK from the [Releases](../../releases) page:
+  `4E:12:21:E4:09:08:FA:B1:AE:9F:D5:7B:ED:7D:FF:51:7D:51:10:A5`
+- Your own build: the `SHA-1 digest` line printed by
+
+  ```
+  ./healthfire shell
+  $ANDROID_HOME/build-tools/*/apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
+  ```
+
+Without it, sign-in fails with "No credentials available".
+
 ### 3. First run
 
 On first launch the app walks three steps:
